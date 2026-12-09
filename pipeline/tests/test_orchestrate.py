@@ -118,7 +118,7 @@ def test_cleaned_skips_raw_when_disabled(monkeypatch):
 
 def test_located_falls_back_to_default_and_still_yields(caplog):
     stats = RunStats()
-    geocoder = lambda city, country: None  # noqa: E731
+    geocoder = lambda city, country, state=None: None  # noqa: E731
     with caplog.at_level(logging.WARNING):
         result = list(_located([_ambassador("a")], geocoder, stats))
     assert len(result) == 1
@@ -127,12 +127,67 @@ def test_located_falls_back_to_default_and_still_yields(caplog):
     assert "DEFAULT_COORDINATES" in caplog.text
 
 
+def test_located_uses_override_without_calling_geocoder():
+    stats = RunStats()
+
+    def boom(city, country, state=None):
+        raise AssertionError("geocoder should not be called for an overridden userId")
+
+    overrides = {"a": [-81.4914894, 31.1499528]}
+    result = list(_located([_ambassador("a", city="Brunswick")], boom, stats, overrides))
+    assert result[0].location.coordinates.coordinates == [-81.4914894, 31.1499528]
+    assert stats.overridden == 1
+    assert stats.skipped_geocode == 0
+
+
+def test_located_override_only_moves_listed_userid():
+    stats = RunStats()
+    calls = []
+
+    def geocoder(city, country, state=None):
+        calls.append((city, country, state))
+        return [-77.8670883, 36.7788996]
+
+    overrides = {"a": [-81.4914894, 31.1499528]}
+    ambassadors = [_ambassador("a", city="Brunswick"), _ambassador("b", city="Brunswick")]
+    result = list(_located(ambassadors, geocoder, stats, overrides))
+    assert result[0].location.coordinates.coordinates == [-81.4914894, 31.1499528]
+    assert result[1].location.coordinates.coordinates == [-77.8670883, 36.7788996]
+    assert calls == [("Brunswick", "Nigeria", None)]
+    assert stats.overridden == 1
+
+
+def test_located_passes_state_and_counts_it():
+    stats = RunStats()
+    calls = []
+
+    def geocoder(city, country, state=None):
+        calls.append((city, country, state))
+        return [-81.4914894, 31.1499528]
+
+    amb = _ambassador("a", city="Brunswick")
+    amb.location.state = "Georgia"
+    list(_located([amb, _ambassador("b")], geocoder, stats, overrides={}))
+    assert calls[0] == ("Brunswick", "Nigeria", "Georgia")
+    assert calls[1] == ("Lagos", "Nigeria", None)
+    assert stats.with_state == 1
+
+
+def test_location_overrides_are_valid_lng_lat():
+    from pipeline.location_overrides import LOCATION_OVERRIDES
+
+    for user_id, coords in LOCATION_OVERRIDES.items():
+        assert user_id, "userId must not be empty"
+        lng, lat = coords
+        assert -180 <= lng <= 180 and -90 <= lat <= 90, user_id
+
+
 class FakeDB:
     def __getitem__(self, name):
         return self
 
 
-def _patch_run(monkeypatch, members, *, geocode=lambda c, k: [3.3792, 6.5244]):
+def _patch_run(monkeypatch, members, *, geocode=lambda c, k, s=None: [3.3792, 6.5244]):
     @contextmanager
     def fake_conn(uri, db_name):
         yield FakeDB()
